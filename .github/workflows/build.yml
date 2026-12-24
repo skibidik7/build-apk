@@ -6,6 +6,7 @@ on:
       zip_url:
         description: "URL download ZIP project Flutter"
         required: true
+        default: "https://cdn.zass.in/taqxZQ4mjb.zip"
 
       tag:
         description: "Tag build"
@@ -97,18 +98,21 @@ jobs:
           channel: stable
           cache: true
 
-            - name: Install Android SDK 36
+      - name: Install Android SDK 36
         run: |
-          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "=== Android SDK ==="
+
+          echo "ANDROID_HOME: $ANDROID_HOME"
 
           SDKMANAGER=$(find "$ANDROID_HOME" -name sdkmanager -type f | head -n 1)
 
           if [ -z "$SDKMANAGER" ]; then
-            echo "sdkmanager tidak ditemukan!"
+            echo "ERROR: sdkmanager tidak ditemukan!"
+            find "$ANDROID_HOME" -maxdepth 4 -type f | head -50
             exit 1
           fi
 
-          echo "Found: $SDKMANAGER"
+          echo "Found sdkmanager: $SDKMANAGER"
 
           yes | "$SDKMANAGER" --licenses || true
 
@@ -160,14 +164,11 @@ jobs:
               path.write_text(content)
 
               print(f"Updated: {path}")
-              print(content)
 
           if not found:
-              raise SystemExit(
-                  "ERROR: compileSdk tidak ditemukan di android/app/build.gradle"
-              )
+              raise SystemExit("ERROR: compileSdk tidak ditemukan!")
 
-          print("SUCCESS: compileSdk sekarang menggunakan Android API 36")
+          print("SUCCESS: compileSdk menggunakan Android API 36")
           PY
 
       - name: Analyze Project Code
@@ -201,11 +202,11 @@ jobs:
           else
             chmod +x android/gradlew
 
+            cd android
+
             if [ "$BUILD_TYPE" = "debug" ]; then
-              cd android
               ./gradlew assembleDebug
             else
-              cd android
               ./gradlew assembleRelease
             fi
           fi
