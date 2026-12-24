@@ -1,0 +1,223 @@
+name: Build Flutter APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      zip_url:
+        description: "URL download ZIP project Flutter"
+        required: true
+
+      tag:
+        description: "Tag build"
+        required: true
+        default: "latest"
+
+      build_type:
+        description: "debug / release"
+        required: true
+        default: "release"
+        type: choice
+        options:
+          - debug
+          - release
+
+      only_analyze:
+        description: "Hanya jalankan analyze"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Download ZIP project
+        env:
+          ZIP_URL: ${{ inputs.zip_url }}
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+        run: |
+          echo "=== Downloading ZIP ==="
+
+          if [ -n "$GH_TOKEN" ]; then
+            curl -fL \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              "$ZIP_URL" -o project.zip
+          else
+            curl -fL "$ZIP_URL" -o project.zip
+          fi
+
+          ls -lh project.zip
+          file project.zip
+
+      - name: Extract ZIP
+        run: |
+          echo "=== Validating ZIP ==="
+
+          unzip -t project.zip
+
+          mkdir -p project_raw
+          unzip -q project.zip -d project_raw
+
+          SUB_DIR_COUNT=$(find project_raw -maxdepth 1 -mindepth 1 -type d | wc -l)
+          FILE_COUNT=$(find project_raw -maxdepth 1 -mindepth 1 -type f | wc -l)
+
+          if [ "$SUB_DIR_COUNT" -eq 1 ] && [ "$FILE_COUNT" -eq 0 ]; then
+            PROJECT_DIR=$(find project_raw -maxdepth 1 -mindepth 1 -type d | head -n 1)
+          else
+            PROJECT_DIR="project_raw"
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+          echo "Project directory: $PROJECT_DIR"
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.41.9"
+          channel: stable
+          cache: true
+
+      - name: Install Android SDK 36
+        run: |
+          yes | sdkmanager --licenses || true
+
+          sdkmanager \
+            "platforms;android-36" \
+            "build-tools;36.0.0"
+
+      - name: Upgrade compileSdk
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          python3 <<'PY'
+          import re
+          from pathlib import Path
+
+          files = [
+              Path("android/app/build.gradle"),
+              Path("android/app/build.gradle.kts")
+          ]
+
+          found = False
+
+          for path in files:
+              if not path.exists():
+                  continue
+
+              content = path.read_text()
+
+              patterns = [
+                  (
+                      r'compileSdkVersion\s+(?:flutter\.compileSdkVersion|\d+)',
+                      'compileSdkVersion 36'
+                  ),
+                  (
+                      r'compileSdk\s*=\s*(?:flutter\.compileSdkVersion|\d+)',
+                      'compileSdk = 36'
+                  ),
+                  (
+                      r'compileSdk\s+(?:flutter\.compileSdkVersion|\d+)',
+                      'compileSdk 36'
+                  )
+              ]
+
+              for pattern, replacement in patterns:
+                  content, count = re.subn(pattern, replacement, content)
+
+                  if count:
+                      found = True
+
+              path.write_text(content)
+
+              print(f"Updated: {path}")
+              print(content)
+
+          if not found:
+              raise SystemExit(
+                  "ERROR: compileSdk tidak ditemukan di android/app/build.gradle"
+              )
+
+          print("SUCCESS: compileSdk sekarang menggunakan Android API 36")
+          PY
+
+      - name: Analyze Project Code
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          if [ -f pubspec.yaml ]; then
+            flutter analyze || true
+          else
+            echo "pubspec.yaml tidak ditemukan"
+          fi
+
+      - name: Stop if Analyze Only
+        if: ${{ inputs.only_analyze == 'true' }}
+        run: |
+          echo "Analyze selesai. Build dilewati."
+
+      - name: Get dependencies
+        if: ${{ inputs.only_analyze != 'true' }}
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          flutter pub get
+
+      - name: Build APK
+        if: ${{ inputs.only_analyze != 'true' }}
+        working-directory: ${{ env.PROJECT_DIR }}
+        env:
+          BUILD_TYPE: ${{ inputs.build_type }}
+        run: |
+          if [ -f pubspec.yaml ]; then
+            flutter build apk --"$BUILD_TYPE"
+          else
+            chmod +x android/gradlew
+
+            if [ "$BUILD_TYPE" = "debug" ]; then
+              cd android
+              ./gradlew assembleDebug
+            else
+              cd android
+              ./gradlew assembleRelease
+            fi
+          fi
+
+      - name: Check APK Output
+        if: ${{ inputs.only_analyze != 'true' }}
+        run: |
+          APK_FOUND=$(find "$GITHUB_WORKSPACE" -type f -name "*.apk" | head -n 1)
+
+          if [ -z "$APK_FOUND" ]; then
+            echo "APK tidak ditemukan!"
+            exit 1
+          fi
+
+          echo "APK ditemukan: $APK_FOUND"
+
+          echo "APK_PATH=$APK_FOUND" >> "$GITHUB_ENV"
+
+      - name: Upload APK artifact
+        if: ${{ inputs.only_analyze != 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: flutter-${{ inputs.build_type }}-${{ inputs.tag }}
+          path: ${{ env.APK_PATH }}
+          retention-days: 1
+          if-no-files-found: error
